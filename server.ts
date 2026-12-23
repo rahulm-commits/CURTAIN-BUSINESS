@@ -27,7 +27,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '15mb' }));
 
 // Public health endpoint (does not probe DB at startup)
 app.get('/api/health', (_req, res) => {

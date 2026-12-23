@@ -1,16 +1,28 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Check,
+  Copy,
+  CopyPlus,
   CreditCard,
+  Image as ImageIcon,
   Plus,
   RefreshCw,
   Save,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { compressImageFile } from '../lib/image-upload';
 import { cacheRecords, enqueueOfflineMutation, getCachedRecords } from '../lib/offline-sync';
-import type { OrderCalculationSummary, WindowCalculationResult } from '../shared/calculation-engine';
+import {
+  round2,
+  toInches,
+  type OrderCalculationSummary,
+  type WindowCalculationResult,
+  type WindowMountType,
+} from '../shared/calculation-engine';
 import { CURTAIN_TYPES, DEFAULT_ROOM_CATEGORIES } from '../shared/rbac';
 
 interface WindowRow {
@@ -19,9 +31,11 @@ interface WindowRow {
   roomCategory: string;
   windowCode: string;
   curtainType: string;
+  mountType: string;
   width: number;
   height: number;
   unit: string;
+  pipeExtraInches: number;
   bracketType: string | null;
   bracketQty: number;
   beltRequired: boolean;
@@ -29,10 +43,15 @@ interface WindowRow {
   endCapType: string | null;
   endCapQty: number;
   frontCloth: string | null;
+  frontClothImageUrl: string | null;
   backCloth: string | null;
+  backClothImageUrl: string | null;
   cloth1: string | null;
+  cloth1ImageUrl: string | null;
   cloth2: string | null;
+  cloth2ImageUrl: string | null;
   cloth3: string | null;
+  cloth3ImageUrl: string | null;
   notes: string | null;
   liveCalculation: WindowCalculationResult;
 }
@@ -56,47 +75,118 @@ interface PaymentRow {
   recordedByName: string | null;
 }
 
+const MOUNT_TYPE_OPTIONS: Array<{ value: WindowMountType; label: string; shortLabel: string }> = [
+  { value: 'window', label: 'Standard Window (+10" / +5" Pipe)', shortLabel: 'Standard Window' },
+  {
+    value: 'wall_curtain',
+    label: 'Wall Curtain (Wall-to-Wall Ends / Partition)',
+    shortLabel: 'Wall Curtain (End-to-End)',
+  },
+  {
+    value: 'glass_curtain',
+    label: 'Glass Curtain / Partition (Wall-to-Wall Ends)',
+    shortLabel: 'Glass Curtain / Partition',
+  },
+];
+
+function computeLivePipeInches(win: Pick<WindowRow, 'width' | 'unit' | 'pipeExtraInches'>): {
+  widthIn: number;
+  extraIn: number;
+  pipeIn: number;
+  pipeFt: number;
+} {
+  const widthIn = round2(toInches(Number(win.width) || 0, win.unit));
+  const extraIn = Math.max(0, Number(win.pipeExtraInches) || 0);
+  const pipeIn = widthIn > 0 ? round2(widthIn + extraIn) : 0;
+  return {
+    widthIn,
+    extraIn,
+    pipeIn,
+    pipeFt: round2(pipeIn / 12),
+  };
+}
+
 const WindowDiagramSVG: React.FC<{ win: WindowRow }> = ({ win }) => {
   const isDouble = win.curtainType.startsWith('Double Curtain');
   const isInside = win.curtainType.includes('Inside the Window');
+  const isWall = win.mountType === 'wall_curtain';
+  const isGlass = win.mountType === 'glass_curtain';
+  const isPartition = isWall || isGlass;
   const isRing = win.curtainType.includes('Ring');
   const isRipple = win.curtainType.includes('Ripple');
+  const livePipe = computeLivePipeInches(win);
 
   return (
     <svg
-      viewBox="0 0 220 150"
-      className="h-32 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4]"
+      viewBox="0 0 220 154"
+      className="h-36 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4]"
       aria-label={`Diagram for ${win.windowCode}`}
     >
-      {/* Window recess frame */}
-      <rect
-        x="42"
-        y="30"
-        width="136"
-        height="96"
-        fill="#FFFFFF"
-        stroke="#A8A29E"
-        strokeWidth="2"
-      />
-      <line x1="110" y1="30" x2="110" y2="126" stroke="#D6D3D1" strokeWidth="1.5" />
-      <line x1="42" y1="78" x2="178" y2="78" stroke="#D6D3D1" strokeWidth="1.5" />
+      {/* Solid end walls when wall-to-wall or glass partition */}
+      {isPartition ? (
+        <>
+          <rect x="14" y="14" width="12" height="116" fill="#78716C" />
+          <rect x="194" y="14" width="12" height="116" fill="#78716C" />
+          {isGlass ? (
+            <>
+              <rect
+                x="26"
+                y="26"
+                width="168"
+                height="100"
+                fill="#E0F2FE"
+                fillOpacity="0.45"
+                stroke="#0284C7"
+                strokeWidth="1.2"
+              />
+              <line x1="82" y1="26" x2="82" y2="126" stroke="#7DD3FC" strokeWidth="1.2" />
+              <line x1="138" y1="26" x2="138" y2="126" stroke="#7DD3FC" strokeWidth="1.2" />
+            </>
+          ) : (
+            <rect
+              x="26"
+              y="26"
+              width="168"
+              height="100"
+              fill="#FFFFFF"
+              stroke="#D6D3D1"
+              strokeWidth="1.2"
+            />
+          )}
+        </>
+      ) : (
+        <>
+          {/* Standard Window recess frame */}
+          <rect
+            x="42"
+            y="30"
+            width="136"
+            height="96"
+            fill="#FFFFFF"
+            stroke="#A8A29E"
+            strokeWidth="2"
+          />
+          <line x1="110" y1="30" x2="110" y2="126" stroke="#D6D3D1" strokeWidth="1.5" />
+          <line x1="42" y1="78" x2="178" y2="78" stroke="#D6D3D1" strokeWidth="1.5" />
+        </>
+      )}
 
       {/* Rod / Track */}
       <line
-        x1={isInside ? 46 : 26}
-        y1={isInside ? 36 : 20}
-        x2={isInside ? 174 : 194}
-        y2={isInside ? 36 : 20}
+        x1={isPartition ? 26 : isInside ? 46 : 24}
+        y1={isPartition ? 22 : isInside ? 36 : 20}
+        x2={isPartition ? 194 : isInside ? 174 : 196}
+        y2={isPartition ? 22 : isInside ? 36 : 20}
         stroke="#065F46"
         strokeWidth="3.5"
         strokeLinecap="round"
       />
       {isDouble && (
         <line
-          x1="30"
-          y1="27"
-          x2="190"
-          y2="27"
+          x1={isPartition ? 26 : 28}
+          y1="28"
+          x2={isPartition ? 194 : 192}
+          y2="28"
           stroke="#57534E"
           strokeWidth="2"
           strokeDasharray="4 2"
@@ -105,16 +195,18 @@ const WindowDiagramSVG: React.FC<{ win: WindowRow }> = ({ win }) => {
 
       {/* Drapery Panels */}
       <path
-        d={`M${isInside ? 46 : 32} ${isInside ? 38 : 22} H78 V134 Q55 128 ${
-          isInside ? 46 : 32
-        } 134 Z`}
+        d={`M${isPartition ? 28 : isInside ? 46 : 30} ${
+          isPartition ? 24 : isInside ? 38 : 22
+        } H78 V132 Q54 126 ${isPartition ? 28 : isInside ? 46 : 30} 132 Z`}
         fill="#065F46"
         fillOpacity={isDouble ? '0.24' : '0.18'}
         stroke="#065F46"
         strokeWidth="1.2"
       />
       <path
-        d={`M142 ${isInside ? 38 : 22} H${isInside ? 174 : 188} V134 Q165 128 142 134 Z`}
+        d={`M142 ${isPartition ? 24 : isInside ? 38 : 22} H${
+          isPartition ? 192 : isInside ? 174 : 190
+        } V132 Q166 126 142 132 Z`}
         fill="#065F46"
         fillOpacity={isDouble ? '0.24' : '0.18'}
         stroke="#065F46"
@@ -127,7 +219,7 @@ const WindowDiagramSVG: React.FC<{ win: WindowRow }> = ({ win }) => {
           <circle
             key={cx}
             cx={cx}
-            cy={isInside ? 38 : 22}
+            cy={isPartition ? 24 : isInside ? 38 : 22}
             r="3"
             fill="none"
             stroke="#065F46"
@@ -146,21 +238,105 @@ const WindowDiagramSVG: React.FC<{ win: WindowRow }> = ({ win }) => {
       {/* Tie-back belts */}
       {win.beltRequired && (
         <>
-          <line x1="32" y1="88" x2="74" y2="88" stroke="#B45309" strokeWidth="3" />
-          <line x1="146" y1="88" x2="188" y2="88" stroke="#B45309" strokeWidth="3" />
+          <line x1="30" y1="88" x2="74" y2="88" stroke="#B45309" strokeWidth="3" />
+          <line x1="146" y1="88" x2="190" y2="88" stroke="#B45309" strokeWidth="3" />
         </>
       )}
 
       {/* Dimension labels */}
       <text
         x="110"
-        y="145"
+        y="147"
         textAnchor="middle"
-        className="fill-[#1C1917] font-mono text-[10px]"
+        className="fill-[#1C1917] font-mono text-[9.5px]"
       >
-        {win.width || 0} × {win.height || 0} {win.unit}
+        {win.width || 0} × {win.height || 0} {win.unit} · Pipe{' '}
+        {livePipe.pipeIn > 0 ? `${livePipe.pipeIn} in` : '—'}
       </text>
     </svg>
+  );
+};
+
+interface ClothFieldWithPictureProps {
+  label: string;
+  textValue: string | null;
+  imageValue: string | null;
+  onTextChange: (val: string) => void;
+  onImageChange: (val: string | null) => void;
+  onPreviewImage: (src: string, title: string) => void;
+}
+
+const ClothFieldWithPicture: React.FC<ClothFieldWithPictureProps> = ({
+  label,
+  textValue,
+  imageValue,
+  onTextChange,
+  onImageChange,
+  onPreviewImage,
+}) => {
+  const [busy, setBusy] = useState(false);
+
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBusy(true);
+    try {
+      const dataUrl = await compressImageFile(file, 720, 0.78);
+      onImageChange(dataUrl);
+    } finally {
+      setBusy(false);
+      e.target.value = '';
+    }
+  };
+
+  return (
+    <div className="rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] p-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <label className="block font-medium text-[#1C1917]">{label}</label>
+        <div className="flex items-center gap-1.5">
+          <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#E4DFD5] bg-white px-2 py-1 text-[11px] font-medium text-[#065F46] hover:bg-[#F2EFE9]">
+            <Camera className="h-3 w-3" />
+            <span>{busy ? 'Loading...' : imageValue ? 'Change Pic' : 'Add Pic'}</span>
+            <input
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              onChange={(e) => void handleFile(e)}
+            />
+          </label>
+          {imageValue && (
+            <button
+              type="button"
+              onClick={() => onImageChange(null)}
+              className="rounded border border-red-200 bg-white p-1 text-red-700 hover:bg-red-50"
+              title="Remove cloth picture"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2">
+        {imageValue && (
+          <button
+            type="button"
+            onClick={() => onPreviewImage(imageValue, `${label}${textValue ? ` — ${textValue}` : ''}`)}
+            className="shrink-0 overflow-hidden rounded border border-[#E4DFD5] bg-white"
+            title="View full cloth picture"
+          >
+            <img src={imageValue} alt={label} className="h-10 w-10 object-cover" />
+          </button>
+        )}
+        <input
+          type="text"
+          value={textValue || ''}
+          onChange={(e) => onTextChange(e.target.value)}
+          placeholder="Cloth name / shade code (or attach photo)"
+          className="w-full rounded-lg border border-[#E4DFD5] bg-white px-2.5 py-1.5 text-sm"
+        />
+      </div>
+    </div>
   );
 };
 
@@ -174,6 +350,7 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(initialOrderId ?? null);
   const [windowsList, setWindowsList] = useState<WindowRow[]>([]);
   const [summary, setSummary] = useState<OrderCalculationSummary | null>(null);
+  const [defaultImagesByType, setDefaultImagesByType] = useState<Record<string, string | null>>({});
   const [bracketTypes, setBracketTypes] = useState<Array<{ id: number; name: string }>>([]);
   const [paymentsList, setPaymentsList] = useState<PaymentRow[]>([]);
 
@@ -188,6 +365,7 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
   const [customRoomName, setCustomRoomName] = useState('');
   const [customRoomCount, setCustomRoomCount] = useState(1);
   const [defaultCurtainType, setDefaultCurtainType] = useState<string>(CURTAIN_TYPES[0]);
+  const [defaultMountType, setDefaultMountType] = useState<WindowMountType>('window');
   const [defaultUnit, setDefaultUnit] = useState<'inches' | 'cm' | 'feet'>('inches');
 
   const [newBracketName, setNewBracketName] = useState('');
@@ -198,8 +376,27 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
   const [advDate, setAdvDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [advRef, setAdvRef] = useState('');
 
+  // Per-card visual preview mode override ('picture' | 'diagram')
+  const [previewModeByWindow, setPreviewModeByWindow] = useState<Record<number, 'picture' | 'diagram'>>({});
+
+  // Lightbox image preview
+  const [lightbox, setLightbox] = useState<{ src: string; title: string } | null>(null);
+
+  // Copy & Match across windows modal
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [copySourceId, setCopySourceId] = useState<number | null>(null);
+  const [copyTargetIds, setCopyTargetIds] = useState<number[]>([]);
+  const [copyOpts, setCopyOpts] = useState({
+    copyDimensions: true,
+    copyCloth: true,
+    copyTypeAndMount: true,
+    copyHardware: true,
+  });
+  const [copyBusy, setCopyBusy] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [duplicatingId, setDuplicatingId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -230,6 +427,7 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
         if (winRes.ok) {
           setWindowsList(winBody.windows || []);
           setSummary(winBody.summary || null);
+          setDefaultImagesByType(winBody.defaultImagesByType || {});
           await cacheRecords(`measurements:${targetId}`, winBody);
         }
         if (payRes && payRes.ok) {
@@ -242,10 +440,12 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
         const cached = await getCachedRecords<{
           windows: WindowRow[];
           summary: OrderCalculationSummary;
+          defaultImagesByType?: Record<string, string | null>;
         }>(`measurements:${selectedOrderId}`);
         if (cached?.data) {
           setWindowsList(cached.data.windows || []);
           setSummary(cached.data.summary || null);
+          setDefaultImagesByType(cached.data.defaultImagesByType || {});
         }
       }
     } finally {
@@ -259,12 +459,17 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
 
   const handleGenerateWindows = async () => {
     if (!selectedOrderId) return;
+    const defaultExtra =
+      defaultMountType === 'window' && !defaultCurtainType.includes('Inside the Window') ? 10 : 0;
+
     const rooms = Object.entries(roomCounts)
       .filter(([, count]) => count > 0)
       .map(([roomCategory, count]) => ({
         roomCategory,
         count,
         defaultCurtainType,
+        mountType: defaultMountType,
+        pipeExtraInches: defaultExtra,
         unit: defaultUnit,
       }));
     if (customRoomName.trim() && customRoomCount > 0) {
@@ -272,6 +477,8 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
         roomCategory: customRoomName.trim(),
         count: customRoomCount,
         defaultCurtainType,
+        mountType: defaultMountType,
+        pipeExtraInches: defaultExtra,
         unit: defaultUnit,
       });
     }
@@ -300,9 +507,57 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
 
   const handleFieldChange = (id: number, field: keyof WindowRow, value: unknown) => {
     setWindowsList((prev) =>
-      prev.map((w) => (w.id === id ? { ...w, [field]: value } : w))
+      prev.map((w) => {
+        if (w.id !== id) return w;
+        const next: WindowRow = { ...w, [field]: value };
+
+        // Auto-adjust pipe extra allowance cleanly when switching mountType or Inside-the-Window type
+        if (field === 'mountType') {
+          if (value === 'wall_curtain' || value === 'glass_curtain') {
+            next.pipeExtraInches = 0;
+          } else if (value === 'window' && !next.curtainType.includes('Inside the Window')) {
+            next.pipeExtraInches = next.pipeExtraInches === 0 ? 10 : next.pipeExtraInches;
+          }
+        }
+        if (field === 'curtainType' && typeof value === 'string') {
+          if (value.includes('Inside the Window')) {
+            next.pipeExtraInches = 0;
+          } else if (next.mountType === 'window' && next.pipeExtraInches === 0) {
+            next.pipeExtraInches = 10;
+          }
+        }
+        return next;
+      })
     );
   };
+
+  const buildWindowPayload = (win: WindowRow) => ({
+    roomCategory: win.roomCategory,
+    windowCode: win.windowCode,
+    curtainType: win.curtainType,
+    mountType: win.mountType || 'window',
+    width: Number(win.width),
+    height: Number(win.height),
+    unit: win.unit,
+    pipeExtraInches: Math.max(0, Number(win.pipeExtraInches) || 0),
+    bracketType: win.bracketType,
+    bracketQty: Number(win.bracketQty),
+    beltRequired: win.beltRequired,
+    sideHookQty: Number(win.sideHookQty),
+    endCapType: win.endCapType,
+    endCapQty: Number(win.endCapQty),
+    frontCloth: win.frontCloth,
+    frontClothImageUrl: win.frontClothImageUrl,
+    backCloth: win.backCloth,
+    backClothImageUrl: win.backClothImageUrl,
+    cloth1: win.cloth1,
+    cloth1ImageUrl: win.cloth1ImageUrl,
+    cloth2: win.cloth2,
+    cloth2ImageUrl: win.cloth2ImageUrl,
+    cloth3: win.cloth3,
+    cloth3ImageUrl: win.cloth3ImageUrl,
+    notes: win.notes,
+  });
 
   const handleSaveWindow = async (win: WindowRow) => {
     setSavingId(win.id);
@@ -314,26 +569,7 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
         label: `Save window ${win.roomCategory} · ${win.windowCode}`,
         endpoint: `/api/windows/${win.id}`,
         method: 'PATCH',
-        payload: {
-          roomCategory: win.roomCategory,
-          windowCode: win.windowCode,
-          curtainType: win.curtainType,
-          width: Number(win.width),
-          height: Number(win.height),
-          unit: win.unit,
-          bracketType: win.bracketType,
-          bracketQty: Number(win.bracketQty),
-          beltRequired: win.beltRequired,
-          sideHookQty: Number(win.sideHookQty),
-          endCapType: win.endCapType,
-          endCapQty: Number(win.endCapQty),
-          frontCloth: win.frontCloth,
-          backCloth: win.backCloth,
-          cloth1: win.cloth1,
-          cloth2: win.cloth2,
-          cloth3: win.cloth3,
-          notes: win.notes,
-        },
+        payload: buildWindowPayload(win),
       });
       setSavingId(null);
       setFeedback(`Saved ${win.windowCode} to offline queue.`);
@@ -345,33 +581,90 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
       const res = await fetch(`/api/windows/${win.id}`, {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({
-          roomCategory: win.roomCategory,
-          windowCode: win.windowCode,
-          curtainType: win.curtainType,
-          width: Number(win.width),
-          height: Number(win.height),
-          unit: win.unit,
-          bracketType: win.bracketType,
-          bracketQty: Number(win.bracketQty),
-          beltRequired: win.beltRequired,
-          sideHookQty: Number(win.sideHookQty),
-          endCapType: win.endCapType,
-          endCapQty: Number(win.endCapQty),
-          frontCloth: win.frontCloth,
-          backCloth: win.backCloth,
-          cloth1: win.cloth1,
-          cloth2: win.cloth2,
-          cloth3: win.cloth3,
-          notes: win.notes,
-        }),
+        body: JSON.stringify(buildWindowPayload(win)),
       });
       if (res.ok) {
         setFeedback(`Saved ${win.windowCode} and recalculated materials.`);
         await loadOrderContext();
+      } else {
+        const body = await res.json().catch(() => ({}));
+        setFeedback(body.error || 'Could not save window card.');
       }
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const handleDuplicateWindow = async (win: WindowRow) => {
+    setDuplicatingId(win.id);
+    setFeedback(null);
+    try {
+      const headers = await getAuthHeaders();
+      // Persist any unsaved local edits on source window first so the clone matches exactly
+      await fetch(`/api/windows/${win.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(buildWindowPayload(win)),
+      });
+      const res = await fetch(`/api/windows/${win.id}/duplicate`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ targetRoomCategory: win.roomCategory }),
+      });
+      const body = await res.json();
+      if (res.ok) {
+        setFeedback(`Duplicated ${win.windowCode} as ${body.window?.windowCode || 'new window'}.`);
+        await loadOrderContext();
+      } else {
+        setFeedback(body.error || 'Unable to duplicate window.');
+      }
+    } finally {
+      setDuplicatingId(null);
+    }
+  };
+
+  const openCopyModalFrom = (sourceWin: WindowRow) => {
+    setCopySourceId(sourceWin.id);
+    const sameRoomOthers = windowsList
+      .filter((w) => w.id !== sourceWin.id && w.roomCategory === sourceWin.roomCategory)
+      .map((w) => w.id);
+    setCopyTargetIds(sameRoomOthers);
+    setCopyModalOpen(true);
+  };
+
+  const handleBulkApplyCopy = async () => {
+    if (!selectedOrderId || !copySourceId || copyTargetIds.length === 0) return;
+    setCopyBusy(true);
+    setFeedback(null);
+    try {
+      const headers = await getAuthHeaders();
+      const sourceWin = windowsList.find((w) => w.id === copySourceId);
+      if (sourceWin) {
+        await fetch(`/api/windows/${sourceWin.id}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify(buildWindowPayload(sourceWin)),
+        });
+      }
+      const res = await fetch(`/api/orders/${selectedOrderId}/windows/bulk-apply`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sourceWindowId: copySourceId,
+          targetWindowIds: copyTargetIds,
+          ...copyOpts,
+        }),
+      });
+      const body = await res.json();
+      if (res.ok) {
+        setCopyModalOpen(false);
+        setFeedback(`Copied matching specifications to ${body.updatedCount} window(s).`);
+        await loadOrderContext();
+      } else {
+        setFeedback(body.error || 'Unable to copy specifications.');
+      }
+    } finally {
+      setCopyBusy(false);
     }
   };
 
@@ -435,6 +728,7 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
   };
 
   const currentOrder = orders.find((o) => o.id === selectedOrderId);
+  const copySourceWin = windowsList.find((w) => w.id === copySourceId) || windowsList[0];
 
   return (
     <div className="space-y-6">
@@ -444,8 +738,8 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
             Curtain Measurement &amp; Calculation Sheet
           </h2>
           <p className="mt-1 text-sm text-[#57534E]">
-            Generate room-by-room window cards, enter dimensions, and review calculated cloth &amp;
-            hardware totals.
+            Enter window or wall-to-wall partition dimensions, attach cloth photos, copy matching
+            windows, and review live pipe &amp; material totals.
           </p>
         </div>
 
@@ -463,11 +757,22 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
             ))}
           </select>
 
+          {canAccess('measurements', 'canEdit') && windowsList.length > 1 && (
+            <button
+              type="button"
+              onClick={() => openCopyModalFrom(windowsList[0])}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#065F46]/40 bg-white px-3 py-2 text-xs font-medium text-[#065F46] hover:bg-[#FAF8F4] min-h-[42px] whitespace-nowrap shrink-0"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>Copy &amp; Match Windows</span>
+            </button>
+          )}
+
           {canAccess('settings', 'canEdit') && selectedOrderId && (
             <button
               type="button"
               onClick={() => void handleRecalculateSnapshot()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4DFD5] bg-white px-3 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2EFE9] min-h-[42px]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4DFD5] bg-white px-3 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F2EFE9] min-h-[42px] whitespace-nowrap shrink-0"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Recalculate Snapshot</span>
@@ -504,6 +809,17 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
                     {CURTAIN_TYPES.map((ct) => (
                       <option key={ct} value={ct}>
                         Default: {ct}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={defaultMountType}
+                    onChange={(e) => setDefaultMountType(e.target.value as WindowMountType)}
+                    className="rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-1.5"
+                  >
+                    {MOUNT_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        Mount: {opt.shortLabel}
                       </option>
                     ))}
                   </select>
@@ -592,301 +908,472 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
             </div>
           ) : (
             <div className="space-y-5">
-              {windowsList.map((win) => (
-                <article
-                  key={win.id}
-                  className="rounded-xl border border-[#E4DFD5] bg-white p-5 space-y-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4DFD5] pb-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-[#065F46]">
-                        {win.windowCode}
-                      </span>
-                      <span className="text-xs text-[#57534E]">·</span>
-                      <span className="text-sm font-semibold text-[#1C1917]">
-                        {win.roomCategory}
-                      </span>
-                    </div>
+              {windowsList.map((win) => {
+                const isDoubleCurtain = win.curtainType.startsWith('Double Curtain');
+                const isWallOrGlass =
+                  win.mountType === 'wall_curtain' || win.mountType === 'glass_curtain';
+                const defaultCurtainImg = defaultImagesByType[win.curtainType] || null;
+                const activePreviewMode =
+                  previewModeByWindow[win.id] ?? (defaultCurtainImg ? 'picture' : 'diagram');
+                const livePipe = computeLivePipeInches(win);
 
-                    <div className="flex items-center gap-2">
-                      {canAccess('measurements', 'canEdit') && (
-                        <>
+                return (
+                  <article
+                    key={win.id}
+                    className="rounded-xl border border-[#E4DFD5] bg-white p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4DFD5] pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-[#065F46]">
+                          {win.windowCode}
+                        </span>
+                        <span className="text-xs text-[#57534E]">·</span>
+                        <span className="text-sm font-semibold text-[#1C1917]">
+                          {win.roomCategory}
+                        </span>
+                        {isWallOrGlass && (
+                          <span className="text-xs font-medium text-[#57534E]">
+                            ·{' '}
+                            {win.mountType === 'glass_curtain'
+                              ? 'Glass Partition (Wall-to-Wall)'
+                              : 'Wall Curtain (Wall-to-Wall)'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canAccess('measurements', 'canCreate') && (
                           <button
                             type="button"
-                            disabled={savingId === win.id}
-                            onClick={() => void handleSaveWindow(win)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#047857] min-h-[36px]"
+                            disabled={duplicatingId === win.id}
+                            onClick={() => void handleDuplicateWindow(win)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#F2EFE9] min-h-[36px] whitespace-nowrap shrink-0"
                           >
-                            <Save className="h-3.5 w-3.5" />
-                            <span>{savingId === win.id ? 'Saving...' : 'Save Card'}</span>
+                            <CopyPlus className="h-3.5 w-3.5 text-[#065F46]" />
+                            <span>{duplicatingId === win.id ? 'Cloning...' : 'Duplicate'}</span>
                           </button>
+                        )}
+                        {canAccess('measurements', 'canEdit') && windowsList.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteId(win.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 min-h-[36px]"
+                            onClick={() => openCopyModalFrom(win)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#F2EFE9] min-h-[36px] whitespace-nowrap shrink-0"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>Delete</span>
+                            <Copy className="h-3.5 w-3.5 text-[#065F46]" />
+                            <span>Copy to Others</span>
                           </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                    {/* Left: Visual Diagram + Calculated Output */}
-                    <div className="lg:col-span-4 space-y-3">
-                      <WindowDiagramSVG win={win} />
-
-                      <div className="rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] p-3.5 text-xs space-y-2">
-                        <p className="font-semibold text-[#1C1917]">
-                          Calculated Window Requirements
-                        </p>
-                        {!win.liveCalculation?.configured ? (
-                          <div className="flex items-start gap-2 text-amber-900">
-                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-                            <div>
-                              <p className="font-medium">Needs Management Input</p>
-                              <p className="mt-0.5 text-[11px] text-amber-800">
-                                {win.liveCalculation?.message}
-                              </p>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="space-y-1">
-                            <p className="font-mono text-[#1C1917]">
-                              Pipe Length: {win.liveCalculation.pipeLengthInches} in (
-                              {win.liveCalculation.pipeLengthFeet} ft)
-                            </p>
-                            {win.liveCalculation.materials.map((m, idx) => (
-                              <div
-                                key={`${m.category}-${idx}`}
-                                className="flex items-center justify-between text-[#57534E]"
-                              >
-                                <span className="truncate pr-2">{m.itemName}</span>
-                                <span className="font-mono font-semibold text-[#1C1917] tabular-nums">
-                                  {m.qty} {m.unit}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
+                        )}
+                        {canAccess('measurements', 'canEdit') && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={savingId === win.id}
+                              onClick={() => void handleSaveWindow(win)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#065F46] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#047857] min-h-[36px] whitespace-nowrap shrink-0"
+                            >
+                              <Save className="h-3.5 w-3.5" />
+                              <span>{savingId === win.id ? 'Saving...' : 'Save Card'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(win.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 min-h-[36px] whitespace-nowrap shrink-0"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
 
-                    {/* Right: Measurement Inputs */}
-                    <div className="lg:col-span-8 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
-                      <div className="sm:col-span-2">
-                        <label className="block font-medium text-[#1C1917]">Curtain Type</label>
-                        <select
-                          value={win.curtainType}
-                          onChange={(e) => handleFieldChange(win.id, 'curtainType', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        >
-                          {CURTAIN_TYPES.map((ct) => (
-                            <option key={ct} value={ct}>
-                              {ct}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                      {/* Left: Default Curtain Type Picture / Diagram + Calculated Output */}
+                      <div className="lg:col-span-4 space-y-3">
+                        <div className="space-y-2">
+                          {defaultCurtainImg && (
+                            <div className="flex rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] p-0.5 text-[11px] font-medium">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewModeByWindow((prev) => ({ ...prev, [win.id]: 'picture' }))
+                                }
+                                className={`flex-1 rounded-md py-1 transition-colors ${
+                                  activePreviewMode === 'picture'
+                                    ? 'bg-white text-[#065F46] shadow-xs'
+                                    : 'text-[#57534E]'
+                                }`}
+                              >
+                                Curtain Type Picture
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewModeByWindow((prev) => ({ ...prev, [win.id]: 'diagram' }))
+                                }
+                                className={`flex-1 rounded-md py-1 transition-colors ${
+                                  activePreviewMode === 'diagram'
+                                    ? 'bg-white text-[#065F46] shadow-xs'
+                                    : 'text-[#57534E]'
+                                }`}
+                              >
+                                Dimension Diagram
+                              </button>
+                            </div>
+                          )}
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Unit</label>
-                        <select
-                          value={win.unit}
-                          onChange={(e) => handleFieldChange(win.id, 'unit', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        >
-                          <option value="inches">Inches</option>
-                          <option value="cm">Centimetres</option>
-                          <option value="feet">Feet</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Width / Length</label>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={win.width}
-                          onChange={(e) => handleFieldChange(win.id, 'width', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Height</label>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={win.height}
-                          onChange={(e) => handleFieldChange(win.id, 'height', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Window Code</label>
-                        <input
-                          type="text"
-                          value={win.windowCode}
-                          onChange={(e) => handleFieldChange(win.id, 'windowCode', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
-                        />
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <label className="font-medium text-[#1C1917]">Bracket Type</label>
-                          <button
-                            type="button"
-                            onClick={() => setShowBracketAdd((v) => !v)}
-                            className="text-[11px] font-medium text-[#065F46] hover:underline"
-                          >
-                            + New Type
-                          </button>
+                          {activePreviewMode === 'picture' && defaultCurtainImg ? (
+                            <button
+                              type="button"
+                              onClick={() => setLightbox({ src: defaultCurtainImg, title: win.curtainType })}
+                              className="block w-full overflow-hidden rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] text-left"
+                              title="Click to enlarge default curtain picture"
+                            >
+                              <img
+                                src={defaultCurtainImg}
+                                alt={win.curtainType}
+                                className="h-36 w-full object-cover"
+                              />
+                              <div className="border-t border-[#E4DFD5] bg-white px-2.5 py-1 text-[11px] text-[#57534E] truncate">
+                                Default: {win.curtainType}
+                              </div>
+                            </button>
+                          ) : (
+                            <WindowDiagramSVG win={win} />
+                          )}
                         </div>
-                        <select
-                          value={win.bracketType || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'bracketType', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        >
-                          <option value="">Standard Bracket</option>
-                          {bracketTypes.map((bt) => (
-                            <option key={bt.id} value={bt.name}>
-                              {bt.name}
-                            </option>
-                          ))}
-                        </select>
+
+                        <div className="rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] p-3.5 text-xs space-y-2">
+                          <div className="flex items-center justify-between">
+                            <p className="font-semibold text-[#1C1917]">Auto Pipe &amp; Materials</p>
+                            <span className="font-mono font-semibold text-[#065F46] tabular-nums">
+                              Pipe: {livePipe.pipeIn} in ({livePipe.pipeFt} ft)
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#57534E] font-mono tabular-nums">
+                            {livePipe.widthIn} in {isWallOrGlass ? 'end-to-end' : 'width'} +{' '}
+                            {livePipe.extraIn} in extra = {livePipe.pipeIn} in
+                          </p>
+
+                          {!win.liveCalculation?.configured ? (
+                            <div className="flex items-start gap-2 border-t border-[#E4DFD5] pt-2 text-amber-900">
+                              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                              <div>
+                                <p className="font-medium">Needs Management Input</p>
+                                <p className="mt-0.5 text-[11px] text-amber-800">
+                                  {win.liveCalculation?.message}
+                                </p>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-1 border-t border-[#E4DFD5] pt-2">
+                              {win.liveCalculation.materials.map((m, idx) => (
+                                <div
+                                  key={`${m.category}-${idx}`}
+                                  className="flex items-center justify-between text-[#57534E]"
+                                >
+                                  <span className="truncate pr-2">{m.itemName}</span>
+                                  <span className="font-mono font-semibold text-[#1C1917] tabular-nums">
+                                    {m.qty} {m.unit}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">No. of Brackets</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={win.bracketQty}
-                          onChange={(e) => handleFieldChange(win.id, 'bracketQty', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
-                        />
-                      </div>
+                      {/* Right: Measurement Inputs */}
+                      <div className="lg:col-span-8 space-y-4 text-xs">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div className="sm:col-span-2">
+                            <label className="block font-medium text-[#1C1917]">Curtain Type</label>
+                            <select
+                              value={win.curtainType}
+                              onChange={(e) => handleFieldChange(win.id, 'curtainType', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
+                            >
+                              {CURTAIN_TYPES.map((ct) => (
+                                <option key={ct} value={ct}>
+                                  {ct}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Belt Required</label>
-                        <select
-                          value={win.beltRequired ? 'yes' : 'no'}
-                          onChange={(e) =>
-                            handleFieldChange(win.id, 'beltRequired', e.target.value === 'yes')
-                          }
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        >
-                          <option value="no">No</option>
-                          <option value="yes">Yes</option>
-                        </select>
-                      </div>
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">Unit</label>
+                            <select
+                              value={win.unit}
+                              onChange={(e) => handleFieldChange(win.id, 'unit', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
+                            >
+                              <option value="inches">Inches</option>
+                              <option value="cm">Centimetres</option>
+                              <option value="feet">Feet</option>
+                            </select>
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Side Hook Qty</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={win.sideHookQty}
-                          onChange={(e) => handleFieldChange(win.id, 'sideHookQty', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
-                        />
-                      </div>
+                          <div className="sm:col-span-2">
+                            <label className="block font-medium text-[#1C1917]">
+                              Mount / Wall Ends Option
+                            </label>
+                            <select
+                              value={win.mountType || 'window'}
+                              onChange={(e) => handleFieldChange(win.id, 'mountType', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
+                            >
+                              {MOUNT_TYPE_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            {isWallOrGlass && (
+                              <p className="mt-1 text-[11px] text-[#065F46]">
+                                Ends terminate at walls — measure exact end-to-end partition span.
+                              </p>
+                            )}
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">End Cap Type</label>
-                        <input
-                          type="text"
-                          value={win.endCapType || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'endCapType', e.target.value)}
-                          placeholder="e.g. Ball / Finial"
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        />
-                      </div>
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">Window Code</label>
+                            <input
+                              type="text"
+                              value={win.windowCode}
+                              onChange={(e) => handleFieldChange(win.id, 'windowCode', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
+                            />
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">End Cap Qty</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={win.endCapQty}
-                          onChange={(e) => handleFieldChange(win.id, 'endCapQty', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
-                        />
-                      </div>
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">
+                              {isWallOrGlass ? 'End-to-End Width' : 'Window Width / Length'}
+                            </label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={win.width}
+                              onChange={(e) => handleFieldChange(win.id, 'width', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
+                            />
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">
-                          Front Curtain Cloth
-                        </label>
-                        <input
-                          type="text"
-                          value={win.frontCloth || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'frontCloth', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        />
-                      </div>
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">Height</label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={win.height}
+                              onChange={(e) => handleFieldChange(win.id, 'height', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
+                            />
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">
-                          Back Curtain Cloth
-                        </label>
-                        <input
-                          type="text"
-                          value={win.backCloth || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'backCloth', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        />
-                      </div>
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">
+                              Extra Pipe Allowance (in)
+                            </label>
+                            <div className="mt-1 flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.5"
+                                value={win.pipeExtraInches ?? 10}
+                                onChange={(e) =>
+                                  handleFieldChange(win.id, 'pipeExtraInches', e.target.value)
+                                }
+                                className="w-20 rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
+                              />
+                              <div className="flex flex-wrap gap-1">
+                                {[10, 5, 0].map((preset) => (
+                                  <button
+                                    key={preset}
+                                    type="button"
+                                    onClick={() =>
+                                      handleFieldChange(win.id, 'pipeExtraInches', preset)
+                                    }
+                                    className={`rounded border px-2 py-1 font-mono text-[11px] font-medium ${
+                                      Number(win.pipeExtraInches) === preset
+                                        ? 'border-[#065F46] bg-[#065F46] text-white'
+                                        : 'border-[#E4DFD5] bg-[#FAF8F4] text-[#1C1917] hover:bg-[#F2EFE9]'
+                                    }`}
+                                  >
+                                    +{preset}&quot;
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Cloth 1</label>
-                        <input
-                          type="text"
-                          value={win.cloth1 || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'cloth1', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        />
-                      </div>
+                        {/* Hardware Row */}
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div>
+                            <div className="flex items-center justify-between">
+                              <label className="font-medium text-[#1C1917]">Bracket Type</label>
+                              <button
+                                type="button"
+                                onClick={() => setShowBracketAdd((v) => !v)}
+                                className="text-[11px] font-medium text-[#065F46] hover:underline"
+                              >
+                                + New Type
+                              </button>
+                            </div>
+                            <select
+                              value={win.bracketType || ''}
+                              onChange={(e) => handleFieldChange(win.id, 'bracketType', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
+                            >
+                              <option value="">Standard Bracket</option>
+                              {bracketTypes.map((bt) => (
+                                <option key={bt.id} value={bt.name}>
+                                  {bt.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Cloth 2</label>
-                        <input
-                          type="text"
-                          value={win.cloth2 || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'cloth2', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        />
-                      </div>
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">No. of Brackets</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={win.bracketQty}
+                              onChange={(e) => handleFieldChange(win.id, 'bracketQty', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
+                            />
+                          </div>
 
-                      <div>
-                        <label className="block font-medium text-[#1C1917]">Cloth 3</label>
-                        <input
-                          type="text"
-                          value={win.cloth3 || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'cloth3', e.target.value)}
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        />
-                      </div>
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">Belt Required</label>
+                            <select
+                              value={win.beltRequired ? 'yes' : 'no'}
+                              onChange={(e) =>
+                                handleFieldChange(win.id, 'beltRequired', e.target.value === 'yes')
+                              }
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
+                            >
+                              <option value="no">No</option>
+                              <option value="yes">Yes</option>
+                            </select>
+                          </div>
 
-                      <div className="sm:col-span-3">
-                        <label className="block font-medium text-[#1C1917]">Additional Notes</label>
-                        <input
-                          type="text"
-                          value={win.notes || ''}
-                          onChange={(e) => handleFieldChange(win.id, 'notes', e.target.value)}
-                          placeholder="Pelmet clearance, arch detail, wall type..."
-                          className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
-                        />
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">Side Hook Qty</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={win.sideHookQty}
+                              onChange={(e) => handleFieldChange(win.id, 'sideHookQty', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">End Cap Type</label>
+                            <input
+                              type="text"
+                              value={win.endCapType || ''}
+                              onChange={(e) => handleFieldChange(win.id, 'endCapType', e.target.value)}
+                              placeholder={isWallOrGlass ? 'Wall Socket / Flange' : 'e.g. Ball / Finial'}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block font-medium text-[#1C1917]">End Cap Qty</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={win.endCapQty}
+                              onChange={(e) => handleFieldChange(win.id, 'endCapQty', e.target.value)}
+                              className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 font-mono text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Cloth Selection: Double Curtain => ONLY Front & Back Cloth; Single => Cloth 1, 2, 3 */}
+                        <div className="border-t border-[#E4DFD5] pt-3 space-y-2.5">
+                          <p className="text-xs font-semibold text-[#57534E]">
+                            {isDoubleCurtain
+                              ? 'Double Curtain Cloths (Front & Back Only)'
+                              : 'Curtain Cloth Selection (Name or Picture)'}
+                          </p>
+                          {isDoubleCurtain ? (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <ClothFieldWithPicture
+                                label="Front Curtain Cloth"
+                                textValue={win.frontCloth}
+                                imageValue={win.frontClothImageUrl}
+                                onTextChange={(val) => handleFieldChange(win.id, 'frontCloth', val)}
+                                onImageChange={(val) =>
+                                  handleFieldChange(win.id, 'frontClothImageUrl', val)
+                                }
+                                onPreviewImage={(src, title) => setLightbox({ src, title })}
+                              />
+                              <ClothFieldWithPicture
+                                label="Back Curtain Cloth"
+                                textValue={win.backCloth}
+                                imageValue={win.backClothImageUrl}
+                                onTextChange={(val) => handleFieldChange(win.id, 'backCloth', val)}
+                                onImageChange={(val) =>
+                                  handleFieldChange(win.id, 'backClothImageUrl', val)
+                                }
+                                onPreviewImage={(src, title) => setLightbox({ src, title })}
+                              />
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                              <ClothFieldWithPicture
+                                label="Cloth 1"
+                                textValue={win.cloth1}
+                                imageValue={win.cloth1ImageUrl}
+                                onTextChange={(val) => handleFieldChange(win.id, 'cloth1', val)}
+                                onImageChange={(val) =>
+                                  handleFieldChange(win.id, 'cloth1ImageUrl', val)
+                                }
+                                onPreviewImage={(src, title) => setLightbox({ src, title })}
+                              />
+                              <ClothFieldWithPicture
+                                label="Cloth 2"
+                                textValue={win.cloth2}
+                                imageValue={win.cloth2ImageUrl}
+                                onTextChange={(val) => handleFieldChange(win.id, 'cloth2', val)}
+                                onImageChange={(val) =>
+                                  handleFieldChange(win.id, 'cloth2ImageUrl', val)
+                                }
+                                onPreviewImage={(src, title) => setLightbox({ src, title })}
+                              />
+                              <ClothFieldWithPicture
+                                label="Cloth 3"
+                                textValue={win.cloth3}
+                                imageValue={win.cloth3ImageUrl}
+                                onTextChange={(val) => handleFieldChange(win.id, 'cloth3', val)}
+                                onImageChange={(val) =>
+                                  handleFieldChange(win.id, 'cloth3ImageUrl', val)
+                                }
+                                onPreviewImage={(src, title) => setLightbox({ src, title })}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="block font-medium text-[#1C1917]">Additional Notes</label>
+                          <input
+                            type="text"
+                            value={win.notes || ''}
+                            onChange={(e) => handleFieldChange(win.id, 'notes', e.target.value)}
+                            placeholder="Pelmet clearance, arch detail, wall-to-wall partition details..."
+                            className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-2 text-sm"
+                          />
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           )}
 
@@ -1044,6 +1531,220 @@ export const MeasurementsView: React.FC<MeasurementsViewProps> = ({ initialOrder
             </section>
           </div>
         </>
+      )}
+
+      {/* Copy & Match Across Windows Modal */}
+      {copyModalOpen && copySourceWin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-[#E4DFD5] bg-white p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#E4DFD5] pb-3">
+              <div>
+                <h4 className="font-display text-lg font-bold text-[#1C1917]">
+                  Copy &amp; Match Across Windows
+                </h4>
+                <p className="text-xs text-[#57534E]">
+                  Copy identical cloth, dimensions, pipe allowance, or hardware from one window to
+                  multiple matching windows at once.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCopyModalOpen(false)}
+                className="rounded-lg p-1.5 text-[#57534E] hover:bg-[#F2EFE9]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="block font-semibold text-[#1C1917]">1. Source Window</label>
+              <select
+                value={copySourceWin.id}
+                onChange={(e) => {
+                  const newSrc = Number(e.target.value);
+                  setCopySourceId(newSrc);
+                  setCopyTargetIds((prev) => prev.filter((id) => id !== newSrc));
+                }}
+                className="w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-3 py-2 text-sm"
+              >
+                {windowsList.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.windowCode} · {w.roomCategory} ({w.width} × {w.height} {w.unit} · {w.curtainType})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="block font-semibold text-[#1C1917]">2. Details to Copy</label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {[
+                  { key: 'copyDimensions', label: 'Dimensions, Unit & Pipe Allowance' },
+                  { key: 'copyCloth', label: 'Cloth Names & Attached Cloth Pictures' },
+                  { key: 'copyTypeAndMount', label: 'Curtain Type & Wall/Glass Mount Option' },
+                  { key: 'copyHardware', label: 'Brackets, Belt, Side Hooks & End Caps' },
+                ].map((opt) => (
+                  <label
+                    key={opt.key}
+                    className="flex items-center gap-2 rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-3 py-2 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={copyOpts[opt.key as keyof typeof copyOpts]}
+                      onChange={(e) =>
+                        setCopyOpts((prev) => ({ ...prev, [opt.key]: e.target.checked }))
+                      }
+                      className="h-4 w-4 accent-[#065F46]"
+                    />
+                    <span className="text-[#1C1917]">{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-semibold text-[#1C1917]">
+                  3. Select Target Windows ({copyTargetIds.length} selected)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCopyTargetIds(
+                        windowsList
+                          .filter(
+                            (w) =>
+                              w.id !== copySourceWin.id &&
+                              w.roomCategory === copySourceWin.roomCategory
+                          )
+                          .map((w) => w.id)
+                      )
+                    }
+                    className="rounded border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-1 text-[11px] font-medium hover:bg-[#F2EFE9]"
+                  >
+                    Same Room ({copySourceWin.roomCategory})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCopyTargetIds(
+                        windowsList.filter((w) => w.id !== copySourceWin.id).map((w) => w.id)
+                      )
+                    }
+                    className="rounded border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-1 text-[11px] font-medium hover:bg-[#F2EFE9]"
+                  >
+                    All Other Windows
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCopyTargetIds([])}
+                    className="rounded border border-[#E4DFD5] bg-white px-2.5 py-1 text-[11px] text-[#57534E] hover:bg-[#FAF8F4]"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-56 overflow-y-auto divide-y divide-[#E4DFD5] rounded-lg border border-[#E4DFD5]">
+                {windowsList
+                  .filter((w) => w.id !== copySourceWin.id)
+                  .map((w) => {
+                    const checked = copyTargetIds.includes(w.id);
+                    const clothSummary =
+                      w.frontCloth || w.cloth1 || w.backCloth || 'No cloth set';
+                    return (
+                      <label
+                        key={w.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-[#FAF8F4] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setCopyTargetIds((prev) => [...prev, w.id]);
+                              } else {
+                                setCopyTargetIds((prev) => prev.filter((id) => id !== w.id));
+                              }
+                            }}
+                            className="h-4 w-4 accent-[#065F46]"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#1C1917]">
+                              <span className="font-mono text-[#065F46]">{w.windowCode}</span> ·{' '}
+                              {w.roomCategory}
+                            </p>
+                            <p className="truncate text-[11px] text-[#57534E]">
+                              {w.width} × {w.height} {w.unit} · {clothSummary}
+                            </p>
+                          </div>
+                        </div>
+                        {(w.frontClothImageUrl || w.cloth1ImageUrl) && (
+                          <ImageIcon className="h-4 w-4 shrink-0 text-[#065F46]" />
+                        )}
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 border-t border-[#E4DFD5] pt-3">
+              <button
+                type="button"
+                onClick={() => setCopyModalOpen(false)}
+                className="rounded-lg border border-[#E4DFD5] px-4 py-2 text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={copyBusy || copyTargetIds.length === 0}
+                onClick={() => void handleBulkApplyCopy()}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#065F46] px-5 py-2 text-sm font-medium text-white hover:bg-[#047857] disabled:opacity-50"
+              >
+                <Copy className="h-4 w-4" />
+                <span>
+                  {copyBusy
+                    ? 'Applying...'
+                    : `Apply to ${copyTargetIds.length} Window${copyTargetIds.length === 1 ? '' : 's'}`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image Lightbox Modal */}
+      {lightbox && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setLightbox(null)}
+        >
+          <div
+            className="max-w-lg w-full overflow-hidden rounded-xl border border-[#E4DFD5] bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#E4DFD5] px-4 py-3">
+              <p className="text-sm font-semibold text-[#1C1917] truncate pr-4">{lightbox.title}</p>
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                className="rounded p-1 text-[#57534E] hover:bg-[#F2EFE9]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="bg-[#FAF8F4] p-4">
+              <img
+                src={lightbox.src}
+                alt={lightbox.title}
+                className="mx-auto max-h-[70vh] rounded-lg object-contain"
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Delete Confirmation Modal */}

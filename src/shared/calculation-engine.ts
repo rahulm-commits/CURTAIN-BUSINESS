@@ -25,16 +25,21 @@ export interface CalculationProfileConfig {
   accessoriesConfigJson?: AccessoriesRuleConfig | null;
   isConfigured: boolean;
   formulaNotes?: string | null;
+  defaultImageUrl?: string | null;
 }
+
+export type WindowMountType = 'window' | 'wall_curtain' | 'glass_curtain';
 
 export interface WindowCalculationInput {
   id?: number;
   roomCategory: string;
   windowCode: string;
   curtainType: string;
+  mountType?: string | null;
   width: number;
   height: number;
   unit: string;
+  pipeExtraInches?: number | null;
   bracketType?: string | null;
   bracketQty: number;
   beltRequired: boolean;
@@ -137,6 +142,26 @@ export function getMissingProfileParameters(profile?: CalculationProfileConfig |
   return missing;
 }
 
+export function resolveEffectivePipeExtraInches(
+  win: Pick<WindowCalculationInput, 'curtainType' | 'mountType' | 'pipeExtraInches'>,
+  profilePipeBufferInches?: number | null
+): number {
+  if (typeof win.pipeExtraInches === 'number' && Number.isFinite(win.pipeExtraInches)) {
+    return Math.max(0, win.pipeExtraInches);
+  }
+  if (
+    win.mountType === 'wall_curtain' ||
+    win.mountType === 'glass_curtain' ||
+    win.curtainType.includes('Inside the Window')
+  ) {
+    return 0;
+  }
+  if (typeof profilePipeBufferInches === 'number' && Number.isFinite(profilePipeBufferInches)) {
+    return Math.max(0, profilePipeBufferInches);
+  }
+  return 10;
+}
+
 export function calculateWindowMaterials(
   win: WindowCalculationInput,
   profile?: CalculationProfileConfig | null
@@ -144,6 +169,8 @@ export function calculateWindowMaterials(
   const widthInches = round2(toInches(win.width, win.unit));
   const heightInches = round2(toInches(win.height, win.unit));
   const missingParameters = getMissingProfileParameters(profile);
+  const pipeExtraIn = resolveEffectivePipeExtraInches(win, profile?.pipeBufferInches);
+  const rawPipeInches = widthInches > 0 ? round2(widthInches + pipeExtraIn) : 0;
 
   if (!profile || missingParameters.length > 0 || widthInches <= 0 || heightInches <= 0) {
     return {
@@ -154,8 +181,8 @@ export function calculateWindowMaterials(
           : missingParameters,
       widthInches,
       heightInches,
-      pipeLengthInches: widthInches,
-      pipeLengthFeet: round2(widthInches / 12),
+      pipeLengthInches: rawPipeInches,
+      pipeLengthFeet: round2(rawPipeInches / 12),
       panelsCount: null,
       clothMetresTotal: null,
       materials: [],
@@ -173,13 +200,12 @@ export function calculateWindowMaterials(
   const bottomIn = profile.bottomAllowanceInches!;
   const repeatIn = profile.patternRepeatInches ?? 0;
   const clothBufferMultiplier = 1 + (profile.clothBufferPct ?? 0) / 100;
-  const pipeBufferIn = profile.pipeBufferInches ?? 0;
 
   const isDouble =
     win.curtainType.startsWith('Double Curtain') ||
     Boolean(profile.accessoriesConfigJson?.isDoubleLayer);
 
-  const pipeLengthInches = round2(widthInches + pipeBufferIn);
+  const pipeLengthInches = round2(widthInches + pipeExtraIn);
   const pipeLengthFeet = round2(pipeLengthInches / 12);
   const pipeLengthMetres = round2(pipeLengthInches * 0.0254);
 

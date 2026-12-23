@@ -640,6 +640,8 @@ export async function updateCalculationProfile(
         accessoriesConfigJson: input.accessoriesConfigJson ?? null,
         isConfigured: Boolean(input.isConfigured),
         formulaNotes: input.formulaNotes ?? null,
+        defaultImageUrl:
+          input.defaultImageUrl !== undefined ? input.defaultImageUrl : undefined,
         updatedById: actor.id,
         updatedAt: new Date(),
       })
@@ -716,6 +718,7 @@ export async function syncOrderMaterialsAndSnapshot(orderId: number, forceRecalc
       accessoriesConfigJson: (p.accessoriesConfigJson || null) as CalculationProfileConfig['accessoriesConfigJson'],
       isConfigured: p.isConfigured,
       formulaNotes: p.formulaNotes,
+      defaultImageUrl: p.defaultImageUrl,
     });
   }
 
@@ -847,6 +850,7 @@ export async function listOrderWindowsWithCalc(orderId: number) {
         accessoriesConfigJson: (p.accessoriesConfigJson || null) as CalculationProfileConfig['accessoriesConfigJson'],
         isConfigured: p.isConfigured,
         formulaNotes: p.formulaNotes,
+        defaultImageUrl: p.defaultImageUrl,
       });
     }
 
@@ -855,8 +859,11 @@ export async function listOrderWindowsWithCalc(orderId: number) {
       ...w,
       liveCalculation: calculateWindowMaterials(w, profileMap.get(w.curtainType)),
     }));
+    const defaultImagesByType = Object.fromEntries(
+      profiles.map((p) => [p.curtainType, p.defaultImageUrl || null])
+    );
 
-    return { windows: enrichedWindows, summary };
+    return { windows: enrichedWindows, summary, defaultImagesByType };
   } catch (error) {
     console.error('Failed loading order windows:', error);
     throw new Error('Unable to load measurements for this order.', { cause: error });
@@ -866,7 +873,14 @@ export async function listOrderWindowsWithCalc(orderId: number) {
 export async function generateRoomWindows(
   actor: EmployeeRecord,
   orderId: number,
-  rooms: Array<{ roomCategory: string; count: number; defaultCurtainType: string; unit: string }>
+  rooms: Array<{
+    roomCategory: string;
+    count: number;
+    defaultCurtainType: string;
+    unit: string;
+    mountType?: string;
+    pipeExtraInches?: number;
+  }>
 ) {
   try {
     const existing = await db.select().from(windows).where(eq(windows.orderId, orderId));
@@ -880,6 +894,16 @@ export async function generateRoomWindows(
         .split(/\s+/)
         .map((s) => s[0]?.toUpperCase() || 'W')
         .join('');
+      const mountType =
+        room.mountType === 'wall_curtain' || room.mountType === 'glass_curtain'
+          ? room.mountType
+          : 'window';
+      const defaultExtra =
+        typeof room.pipeExtraInches === 'number' && Number.isFinite(room.pipeExtraInches)
+          ? Math.max(0, room.pipeExtraInches)
+          : mountType === 'window' && !room.defaultCurtainType.includes('Inside the Window')
+            ? 10
+            : 0;
 
       for (let i = 1; i <= targetCount; i++) {
         const windowCode = `${prefix}-${existingInRoom + i}`;
@@ -890,9 +914,11 @@ export async function generateRoomWindows(
             roomCategory: room.roomCategory,
             windowCode,
             curtainType: room.defaultCurtainType,
+            mountType,
             width: 0,
             height: 0,
             unit: room.unit || 'inches',
+            pipeExtraInches: defaultExtra,
             bracketQty: 2,
             beltRequired: false,
             sideHookQty: 0,
@@ -933,9 +959,14 @@ export async function updateWindowMeasurement(
         roomCategory: updates.roomCategory ?? existing.roomCategory,
         windowCode: updates.windowCode ?? existing.windowCode,
         curtainType: updates.curtainType ?? existing.curtainType,
+        mountType: updates.mountType ?? existing.mountType,
         width: updates.width !== undefined ? Number(updates.width) : existing.width,
         height: updates.height !== undefined ? Number(updates.height) : existing.height,
         unit: updates.unit ?? existing.unit,
+        pipeExtraInches:
+          updates.pipeExtraInches !== undefined
+            ? Math.max(0, Number(updates.pipeExtraInches))
+            : existing.pipeExtraInches,
         bracketType: updates.bracketType !== undefined ? updates.bracketType : existing.bracketType,
         bracketQty:
           updates.bracketQty !== undefined ? Number(updates.bracketQty) : existing.bracketQty,
@@ -947,10 +978,24 @@ export async function updateWindowMeasurement(
         endCapQty:
           updates.endCapQty !== undefined ? Number(updates.endCapQty) : existing.endCapQty,
         frontCloth: updates.frontCloth !== undefined ? updates.frontCloth : existing.frontCloth,
+        frontClothImageUrl:
+          updates.frontClothImageUrl !== undefined
+            ? updates.frontClothImageUrl
+            : existing.frontClothImageUrl,
         backCloth: updates.backCloth !== undefined ? updates.backCloth : existing.backCloth,
+        backClothImageUrl:
+          updates.backClothImageUrl !== undefined
+            ? updates.backClothImageUrl
+            : existing.backClothImageUrl,
         cloth1: updates.cloth1 !== undefined ? updates.cloth1 : existing.cloth1,
+        cloth1ImageUrl:
+          updates.cloth1ImageUrl !== undefined ? updates.cloth1ImageUrl : existing.cloth1ImageUrl,
         cloth2: updates.cloth2 !== undefined ? updates.cloth2 : existing.cloth2,
+        cloth2ImageUrl:
+          updates.cloth2ImageUrl !== undefined ? updates.cloth2ImageUrl : existing.cloth2ImageUrl,
         cloth3: updates.cloth3 !== undefined ? updates.cloth3 : existing.cloth3,
+        cloth3ImageUrl:
+          updates.cloth3ImageUrl !== undefined ? updates.cloth3ImageUrl : existing.cloth3ImageUrl,
         notes: updates.notes !== undefined ? updates.notes : existing.notes,
         updatedAt: new Date(),
       })
@@ -963,6 +1008,169 @@ export async function updateWindowMeasurement(
     if (error instanceof Error && error.message === 'Window measurement not found.') throw error;
     console.error('Failed updating window:', error);
     throw new Error('Unable to save window measurement.', { cause: error });
+  }
+}
+
+export async function duplicateWindowMeasurement(
+  actor: EmployeeRecord,
+  windowId: number,
+  targetRoomCategory?: string
+) {
+  try {
+    const [source] = await db.select().from(windows).where(eq(windows.id, windowId)).limit(1);
+    if (!source) throw new Error('Source window not found.');
+
+    const roomCategory = targetRoomCategory?.trim() || source.roomCategory;
+    const sameOrderWindows = await db
+      .select()
+      .from(windows)
+      .where(eq(windows.orderId, source.orderId));
+    const roomCount = sameOrderWindows.filter((w) => w.roomCategory === roomCategory).length;
+    const prefix = roomCategory
+      .split(/\s+/)
+      .map((s) => s[0]?.toUpperCase() || 'W')
+      .join('');
+    const windowCode = `${prefix}-${roomCount + 1}`;
+
+    const [created] = await db
+      .insert(windows)
+      .values({
+        orderId: source.orderId,
+        roomCategory,
+        windowCode,
+        curtainType: source.curtainType,
+        mountType: source.mountType,
+        width: source.width,
+        height: source.height,
+        unit: source.unit,
+        pipeExtraInches: source.pipeExtraInches,
+        bracketType: source.bracketType,
+        bracketQty: source.bracketQty,
+        beltRequired: source.beltRequired,
+        sideHookQty: source.sideHookQty,
+        endCapType: source.endCapType,
+        endCapQty: source.endCapQty,
+        frontCloth: source.frontCloth,
+        frontClothImageUrl: source.frontClothImageUrl,
+        backCloth: source.backCloth,
+        backClothImageUrl: source.backClothImageUrl,
+        cloth1: source.cloth1,
+        cloth1ImageUrl: source.cloth1ImageUrl,
+        cloth2: source.cloth2,
+        cloth2ImageUrl: source.cloth2ImageUrl,
+        cloth3: source.cloth3,
+        cloth3ImageUrl: source.cloth3ImageUrl,
+        notes: source.notes,
+      })
+      .returning();
+
+    await syncOrderMaterialsAndSnapshot(source.orderId, true);
+    await recordAuditLog({
+      employeeId: actor.id,
+      entityType: 'window',
+      entityId: String(created.id),
+      action: 'duplicate',
+      summary: `Duplicated ${source.roomCategory} · ${source.windowCode} as ${created.roomCategory} · ${created.windowCode}`,
+    });
+
+    return created;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Source window not found.') throw error;
+    console.error('Failed duplicating window:', error);
+    throw new Error('Unable to duplicate window card.', { cause: error });
+  }
+}
+
+export async function bulkApplyWindowTemplate(
+  actor: EmployeeRecord,
+  orderId: number,
+  input: {
+    sourceWindowId: number;
+    targetWindowIds: number[];
+    copyDimensions?: boolean;
+    copyCloth?: boolean;
+    copyTypeAndMount?: boolean;
+    copyHardware?: boolean;
+  }
+) {
+  try {
+    const [source] = await db
+      .select()
+      .from(windows)
+      .where(and(eq(windows.id, input.sourceWindowId), eq(windows.orderId, orderId)))
+      .limit(1);
+    if (!source) throw new Error('Source window not found in this order.');
+
+    const cleanTargetIds = input.targetWindowIds.filter(
+      (id) => Number.isInteger(id) && id > 0 && id !== source.id
+    );
+    if (cleanTargetIds.length === 0) {
+      throw new Error('Select at least one target window to copy details into.');
+    }
+
+    const patch: Partial<typeof windows.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    if (input.copyDimensions !== false) {
+      patch.width = source.width;
+      patch.height = source.height;
+      patch.unit = source.unit;
+      patch.pipeExtraInches = source.pipeExtraInches;
+    }
+    if (input.copyTypeAndMount !== false) {
+      patch.curtainType = source.curtainType;
+      patch.mountType = source.mountType;
+    }
+    if (input.copyCloth !== false) {
+      patch.frontCloth = source.frontCloth;
+      patch.frontClothImageUrl = source.frontClothImageUrl;
+      patch.backCloth = source.backCloth;
+      patch.backClothImageUrl = source.backClothImageUrl;
+      patch.cloth1 = source.cloth1;
+      patch.cloth1ImageUrl = source.cloth1ImageUrl;
+      patch.cloth2 = source.cloth2;
+      patch.cloth2ImageUrl = source.cloth2ImageUrl;
+      patch.cloth3 = source.cloth3;
+      patch.cloth3ImageUrl = source.cloth3ImageUrl;
+    }
+    if (input.copyHardware !== false) {
+      patch.bracketType = source.bracketType;
+      patch.bracketQty = source.bracketQty;
+      patch.beltRequired = source.beltRequired;
+      patch.sideHookQty = source.sideHookQty;
+      patch.endCapType = source.endCapType;
+      patch.endCapQty = source.endCapQty;
+    }
+
+    let updatedCount = 0;
+    for (const targetId of cleanTargetIds) {
+      const updatedRows = await db
+        .update(windows)
+        .set(patch)
+        .where(and(eq(windows.id, targetId), eq(windows.orderId, orderId)))
+        .returning();
+      updatedCount += updatedRows.length;
+    }
+
+    await syncOrderMaterialsAndSnapshot(orderId, true);
+    await recordAuditLog({
+      employeeId: actor.id,
+      entityType: 'window',
+      entityId: String(orderId),
+      action: 'bulk_copy',
+      summary: `Copied specifications from ${source.windowCode} to ${updatedCount} window(s) in order #${orderId}`,
+    });
+
+    return { updatedCount };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('not found') || error.message.includes('Select at least one'))
+    ) {
+      throw error;
+    }
+    console.error('Failed bulk applying window template:', error);
+    throw new Error('Unable to copy specifications across windows.', { cause: error });
   }
 }
 

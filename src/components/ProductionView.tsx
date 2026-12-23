@@ -17,11 +17,18 @@ interface ProductionOrder {
     width: number;
     height: number;
     unit: string;
+    mountType?: string;
+    pipeExtraInches?: number;
     cloth1: string | null;
+    cloth1ImageUrl?: string | null;
     cloth2: string | null;
+    cloth2ImageUrl?: string | null;
     cloth3: string | null;
+    cloth3ImageUrl?: string | null;
     frontCloth: string | null;
+    frontClothImageUrl?: string | null;
     backCloth: string | null;
+    backClothImageUrl?: string | null;
     notes: string | null;
   }>;
   logs: Array<{
@@ -230,18 +237,47 @@ export const ProductionView: React.FC<{ mode: 'cutting' | 'stitching_packing' }>
                           key={w.id}
                           className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
                         >
-                          <div>
-                            <p className="font-semibold text-[#1C1917]">
-                              <Scissors className="mr-1.5 inline h-3.5 w-3.5 text-[#065F46]" />
-                              {w.roomCategory} · {w.windowCode} ({w.width} × {w.height} {w.unit})
-                            </p>
-                            <p className="mt-0.5 text-[#57534E]">
-                              {w.curtainType}
-                              {w.cloth1 ? ` · Cloth: ${w.cloth1}` : ''}
-                              {w.frontCloth ? ` · Front: ${w.frontCloth}` : ''}
-                              {w.backCloth ? ` · Back: ${w.backCloth}` : ''}
-                              {w.notes ? ` · Note: ${w.notes}` : ''}
-                            </p>
+                          <div className="flex items-start gap-3">
+                            <div className="flex gap-1 shrink-0">
+                              {[
+                                w.frontClothImageUrl,
+                                w.backClothImageUrl,
+                                w.cloth1ImageUrl,
+                                w.cloth2ImageUrl,
+                                w.cloth3ImageUrl,
+                              ]
+                                .filter((src): src is string => Boolean(src))
+                                .map((src, idx) => (
+                                  <img
+                                    key={idx}
+                                    src={src}
+                                    alt="Cloth"
+                                    className="h-9 w-9 rounded border border-[#E4DFD5] bg-white object-cover"
+                                  />
+                                ))}
+                            </div>
+                            <div>
+                              <p className="font-semibold text-[#1C1917]">
+                                <Scissors className="mr-1.5 inline h-3.5 w-3.5 text-[#065F46]" />
+                                {w.roomCategory} · {w.windowCode} ({w.width} × {w.height} {w.unit}
+                                {typeof w.pipeExtraInches === 'number'
+                                  ? ` · Pipe +${w.pipeExtraInches}"`
+                                  : ''}
+                                )
+                              </p>
+                              <p className="mt-0.5 text-[#57534E]">
+                                {w.curtainType}
+                                {w.mountType === 'wall_curtain'
+                                  ? ' · Wall Curtain (End-to-End)'
+                                  : w.mountType === 'glass_curtain'
+                                    ? ' · Glass Curtain / Partition'
+                                    : ''}
+                                {w.cloth1 ? ` · Cloth: ${w.cloth1}` : ''}
+                                {w.frontCloth ? ` · Front: ${w.frontCloth}` : ''}
+                                {w.backCloth ? ` · Back: ${w.backCloth}` : ''}
+                                {w.notes ? ` · Note: ${w.notes}` : ''}
+                              </p>
+                            </div>
                           </div>
 
                           <select

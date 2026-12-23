@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Save } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Image as ImageIcon, Save, Trash2, Upload } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { compressImageFile } from '../lib/image-upload';
 import type { AccessoriesRuleConfig } from '../shared/calculation-engine';
 
 interface ProfileRow {
@@ -18,6 +19,7 @@ interface ProfileRow {
   accessoriesConfigJson: AccessoriesRuleConfig | null;
   isConfigured: boolean;
   formulaNotes: string | null;
+  defaultImageUrl: string | null;
 }
 
 export const SettingsView: React.FC = () => {
@@ -92,10 +94,11 @@ export const SettingsView: React.FC = () => {
           accessoriesConfigJson: active.accessoriesConfigJson,
           isConfigured: active.isConfigured,
           formulaNotes: active.formulaNotes,
+          defaultImageUrl: active.defaultImageUrl || null,
         }),
       });
       if (!res.ok) throw new Error('Failed to save profile.');
-      setMessage(`Saved calculation settings for ${active.curtainType}.`);
+      setMessage(`Saved calculation settings & picture for ${active.curtainType}.`);
       await loadProfiles();
     } catch (err: unknown) {
       setMessage(err instanceof Error ? err.message : 'Unable to save settings.');
@@ -139,19 +142,29 @@ export const SettingsView: React.FC = () => {
               }`}
             >
               <span className="truncate">{p.curtainType}</span>
-              {p.isConfigured ? (
-                <CheckCircle2
-                  className={`h-4 w-4 shrink-0 ${
-                    p.id === selectedId ? 'text-emerald-200' : 'text-emerald-700'
-                  }`}
-                />
-              ) : (
-                <AlertTriangle
-                  className={`h-4 w-4 shrink-0 ${
-                    p.id === selectedId ? 'text-amber-200' : 'text-amber-600'
-                  }`}
-                />
-              )}
+              <span className="flex items-center gap-1.5 shrink-0">
+                {p.defaultImageUrl && (
+                  <ImageIcon
+                    className={`h-3.5 w-3.5 ${
+                      p.id === selectedId ? 'text-emerald-200' : 'text-[#57534E]'
+                    }`}
+                    aria-label="Has default picture"
+                  />
+                )}
+                {p.isConfigured ? (
+                  <CheckCircle2
+                    className={`h-4 w-4 ${
+                      p.id === selectedId ? 'text-emerald-200' : 'text-emerald-700'
+                    }`}
+                  />
+                ) : (
+                  <AlertTriangle
+                    className={`h-4 w-4 ${
+                      p.id === selectedId ? 'text-amber-200' : 'text-amber-600'
+                    }`}
+                  />
+                )}
+              </span>
             </button>
           ))}
         </div>
@@ -337,6 +350,94 @@ export const SettingsView: React.FC = () => {
                     value={active.accessoriesConfigJson?.tapeMultiplier ?? ''}
                     onChange={(e) => updateAccField('tapeMultiplier', numOrNull(e.target.value))}
                     className="mt-1 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-[#E4DFD5] pt-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-[#1C1917]">
+                    Default Picture for This Curtain Type
+                  </p>
+                  <p className="text-[11px] text-[#57534E]">
+                    Shown automatically on measurement cards whenever &ldquo;{active.curtainType}
+                    &rdquo; is selected.
+                  </p>
+                </div>
+                {canEdit && (
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C1917] hover:bg-[#F2EFE9] min-h-[36px]">
+                      <Upload className="h-3.5 w-3.5 text-[#065F46]" />
+                      <span>{active.defaultImageUrl ? 'Replace Picture' : 'Upload Picture'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            const dataUrl = await compressImageFile(file, 800, 0.8);
+                            updateField('defaultImageUrl', dataUrl);
+                          } catch {
+                            setMessage('Unable to read the selected image.');
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {active.defaultImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => updateField('defaultImageUrl', null)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 min-h-[36px]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-center">
+                <div className="sm:col-span-5">
+                  {active.defaultImageUrl ? (
+                    <img
+                      src={active.defaultImageUrl}
+                      alt={active.curtainType}
+                      className="h-36 w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-36 w-full flex-col items-center justify-center rounded-lg border border-dashed border-[#E4DFD5] bg-[#FAF8F4] text-xs text-[#57534E]">
+                      <ImageIcon className="mb-1.5 h-6 w-6 text-[#A8A29E]" />
+                      <span>No default picture uploaded</span>
+                    </div>
+                  )}
+                </div>
+                <div className="sm:col-span-7 text-xs space-y-1.5">
+                  <label className="block font-medium text-[#1C1917]">
+                    Or Paste Image URL (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    value={
+                      active.defaultImageUrl?.startsWith('data:image/')
+                        ? ''
+                        : active.defaultImageUrl || ''
+                    }
+                    onChange={(e) =>
+                      updateField('defaultImageUrl', e.target.value.trim() || null)
+                    }
+                    placeholder={
+                      active.defaultImageUrl?.startsWith('data:image/')
+                        ? 'Uploaded image attached (click Remove to clear)'
+                        : 'https://...'
+                    }
+                    className="w-full rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] px-3 py-2 text-xs"
                   />
                 </div>
               </div>

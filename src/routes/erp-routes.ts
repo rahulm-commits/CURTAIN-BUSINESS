@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, requirePermission, type AuthRequest } from '../middleware/auth.ts';
 import {
+  bulkApplyWindowTemplate,
   createBracketType,
   createCustomerRecord,
   createExpenseRecord,
@@ -8,6 +9,7 @@ import {
   createStickyNote,
   createTaskRecord,
   deleteWindowMeasurement,
+  duplicateWindowMeasurement,
   estimateOrderPrice,
   generateReportDataset,
   generateRoomWindows,
@@ -41,6 +43,16 @@ import {
   upsertProductionLog,
 } from '../db/workflow-repositories.ts';
 import { ORDER_STATUSES } from '../shared/rbac.ts';
+
+function isValidImageInput(val: unknown): boolean {
+  if (val === null || val === undefined || val === '') return true;
+  if (typeof val !== 'string') return false;
+  return (
+    val.startsWith('data:image/') ||
+    val.startsWith('https://') ||
+    val.startsWith('http://')
+  );
+}
 
 export const erpRouter = Router();
 
@@ -317,6 +329,12 @@ erpRouter.put(
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params.id);
+      if (
+        req.body?.defaultImageUrl !== undefined &&
+        !isValidImageInput(req.body.defaultImageUrl)
+      ) {
+        return res.status(400).json({ error: 'Invalid default curtain image format.' });
+      }
       const profile = await updateCalculationProfile(req.employee!, id, req.body || {});
       res.json({ profile });
     } catch (error: unknown) {
@@ -402,6 +420,60 @@ erpRouter.post(
   }
 );
 
+erpRouter.post(
+  '/orders/:orderId/windows/bulk-apply',
+  requireAuth,
+  requirePermission('measurements', 'canEdit'),
+  async (req: AuthRequest, res) => {
+    try {
+      const orderId = Number(req.params.orderId);
+      const {
+        sourceWindowId,
+        targetWindowIds,
+        copyDimensions,
+        copyCloth,
+        copyTypeAndMount,
+        copyHardware,
+      } = req.body || {};
+      if (!sourceWindowId || !Array.isArray(targetWindowIds)) {
+        return res
+          .status(400)
+          .json({ error: 'Source window ID and target window IDs are required.' });
+      }
+      const result = await bulkApplyWindowTemplate(req.employee!, orderId, {
+        sourceWindowId: Number(sourceWindowId),
+        targetWindowIds: targetWindowIds.map(Number),
+        copyDimensions,
+        copyCloth,
+        copyTypeAndMount,
+        copyHardware,
+      });
+      res.json(result);
+    } catch (error: unknown) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Bulk copy failed.' });
+    }
+  }
+);
+
+erpRouter.post(
+  '/windows/:id/duplicate',
+  requireAuth,
+  requirePermission('measurements', 'canCreate'),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      const targetRoomCategory =
+        typeof req.body?.targetRoomCategory === 'string'
+          ? req.body.targetRoomCategory
+          : undefined;
+      const duplicated = await duplicateWindowMeasurement(req.employee!, id, targetRoomCategory);
+      res.status(201).json({ window: duplicated });
+    } catch (error: unknown) {
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Duplicate failed.' });
+    }
+  }
+);
+
 erpRouter.patch(
   '/windows/:id',
   requireAuth,
@@ -409,6 +481,16 @@ erpRouter.patch(
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params.id);
+      const imageFields = [
+        req.body?.frontClothImageUrl,
+        req.body?.backClothImageUrl,
+        req.body?.cloth1ImageUrl,
+        req.body?.cloth2ImageUrl,
+        req.body?.cloth3ImageUrl,
+      ];
+      if (imageFields.some((img) => img !== undefined && !isValidImageInput(img))) {
+        return res.status(400).json({ error: 'Invalid cloth image format.' });
+      }
       const windowRow = await updateWindowMeasurement(id, req.body || {});
       res.json({ window: windowRow });
     } catch (error: unknown) {
